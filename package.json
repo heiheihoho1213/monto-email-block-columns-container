@@ -1,6 +1,6 @@
 {
   "name": "monto-email-block-columns-container",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "monto-email compatible ColumnsContainer component",
   "main": "./dist/index.js",
   "module": "./dist/index.js",
