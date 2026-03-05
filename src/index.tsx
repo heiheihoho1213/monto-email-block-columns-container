@@ -63,11 +63,12 @@ const ColumnsContainerPropsDefaults = {
   contentAlignment: 'middle',
 } as const;
 
-const CONTENT_ALIGNMENT_MAP: Record<'top' | 'middle' | 'bottom' | 'stretch', 'flex-start' | 'center' | 'flex-end' | 'stretch'> = {
-  top: 'flex-start',
-  middle: 'center',
-  bottom: 'flex-end',
-  stretch: 'stretch',
+// 垂直对齐映射：table 的 valign 属性
+const VERTICAL_ALIGNMENT_MAP: Record<'top' | 'middle' | 'bottom' | 'stretch', 'top' | 'middle' | 'bottom'> = {
+  top: 'top',
+  middle: 'middle',
+  bottom: 'bottom',
+  stretch: 'top', // stretch 模式需要特殊处理
 };
 
 const COLUMN_WORD_WRAP: CSSProperties = {
@@ -76,28 +77,46 @@ const COLUMN_WORD_WRAP: CSSProperties = {
   overflowWrap: 'break-word',
 };
 
-/** 不等分比例时：小列 0 0 X%，大列 flex: 1 1 0 铺满剩余宽度；数值 <=100 视为百分比 */
-function getColumnFlex(
+/** 计算列的宽度（用于 table 布局） */
+function getColumnWidth(
   fixedWidths: z.infer<typeof FIXED_WIDTHS_SCHEMA> | undefined,
   index: number,
   columnsCount: number
 ): string {
   const fixedW = fixedWidths?.[index];
-  if (fixedW == null) return '1 1 0';
+
+  // 如果没有固定宽度，均分所有列
+  if (fixedW == null) {
+    // 计算每列的宽度百分比
+    const equalWidth = 100 / columnsCount;
+    // 最后一列使用剩余宽度，确保总和为 100%
+    if (index === columnsCount - 1) {
+      const previousColumnsWidth = equalWidth * (columnsCount - 1);
+      const remainingWidth = 100 - previousColumnsWidth;
+      return `${remainingWidth.toFixed(2)}%`;
+    }
+    return `${equalWidth.toFixed(2)}%`;
+  }
+
   const inUse = (fixedWidths ?? []).slice(0, columnsCount).filter((v): v is number => v != null);
   const usePercentage = inUse.length > 0 && inUse.every((v) => v <= 100);
+
   if (usePercentage) {
     const maxVal = Math.max(...inUse);
-    if (fixedW === maxVal) return '1 1 0'; // 大列铺满剩余
-    return `0 0 ${fixedW}%`;
+    if (fixedW === maxVal) {
+      // 大列铺满剩余，计算剩余百分比
+      const fixedTotal = inUse.filter((v) => v !== maxVal).reduce((sum, v) => sum + v, 0);
+      const remainingPercent = 100 - fixedTotal;
+      return `${remainingPercent.toFixed(2)}%`;
+    }
+    return `${fixedW}%`;
   }
-  return `0 0 ${fixedW}px`;
+  return `${fixedW}px`;
 }
 
 export function ColumnsContainer({ style, columns, props }: ColumnsContainerProps) {
   const wStyle: CSSProperties = {
     width: '100%',
-    minWidth: 0,
     boxSizing: 'border-box',
     backgroundColor: style?.backgroundColor ?? undefined,
     padding: getPadding(style?.padding),
@@ -111,24 +130,30 @@ export function ColumnsContainer({ style, columns, props }: ColumnsContainerProp
     fixedWidths: props?.fixedWidths,
   };
 
-  const isStretch = blockProps.contentAlignment === 'stretch';
-  const flexRowStyle: CSSProperties = {
-    display: 'flex',
-    flexDirection: 'row',
-    width: '100%',
-    minWidth: 0,
-    gap: blockProps.columnsGap,
-    alignItems: CONTENT_ALIGNMENT_MAP[blockProps.contentAlignment],
-    ...(isStretch && { alignSelf: 'stretch', minHeight: 0 }),
-  };
+  // 计算列间距的 padding（左右各一半）
+  const gapPadding = blockProps.columnsGap / 2;
 
   return (
     <div style={wStyle}>
-      <div style={flexRowStyle}>
-        {Array.from({ length: 4 }, (_, i) => (
-          <ColumnCell key={i} index={i} props={blockProps} columns={columns} />
-        ))}
-      </div>
+      <table
+        width="100%"
+        cellPadding="0"
+        cellSpacing="0"
+        border={0}
+        style={{
+          width: '100%',
+          borderCollapse: 'collapse',
+          display: 'table',
+        }}
+      >
+        <tbody>
+          <tr>
+            {Array.from({ length: columnsCount }, (_, i) => (
+              <ColumnCell key={i} index={i} props={blockProps} columns={columns} gapPadding={gapPadding} />
+            ))}
+          </tr>
+        </tbody>
+      </table>
     </div>
   );
 }
@@ -144,28 +169,68 @@ type ColumnCellProps = {
   props: BlockProps;
   index: number;
   columns?: TColumn[];
+  gapPadding: number;
 };
 
-function ColumnCell({ index, props, columns }: ColumnCellProps) {
+function ColumnCell({ index, props, columns, gapPadding }: ColumnCellProps) {
   const contentAlignment = props?.contentAlignment ?? ColumnsContainerPropsDefaults.contentAlignment;
   const columnsCount = props?.columnsCount ?? ColumnsContainerPropsDefaults.columnsCount;
 
-  if (index >= columnsCount) {
-    return null;
-  }
-
-  const flexVal = getColumnFlex(props.fixedWidths, index, columnsCount);
+  const columnWidth = getColumnWidth(props.fixedWidths, index, columnsCount);
   const isStretch = contentAlignment === 'stretch';
-  const flexStyle: CSSProperties = {
-    boxSizing: 'content-box',
-    minWidth: 0,
-    display: 'flex',
-    flexDirection: 'column',
-    flex: flexVal,
-    ...(isStretch ? { minHeight: 0 } : { justifyContent: CONTENT_ALIGNMENT_MAP[contentAlignment] as 'flex-start' | 'center' | 'flex-end' }),
+  const valign = VERTICAL_ALIGNMENT_MAP[contentAlignment];
+
+  // 计算 padding：第一列只有右边距，最后一列只有左边距，中间列左右都有
+  const paddingLeft = index === 0 ? 0 : gapPadding;
+  const paddingRight = index === columnsCount - 1 ? 0 : gapPadding;
+
+  const tdStyle: CSSProperties = {
+    width: columnWidth,
+    padding: `0 ${paddingRight}px 0 ${paddingLeft}px`,
+    verticalAlign: valign,
     ...COLUMN_WORD_WRAP,
   };
 
   const children = (columns && columns[index]) ?? null;
-  return <div style={flexStyle}>{children}</div>;
+
+  // 如果是 stretch 模式，需要嵌套 table 来实现高度拉伸
+  if (isStretch) {
+    return (
+      <td
+        width={columnWidth}
+        valign="top"
+        style={tdStyle}
+      >
+        <table
+          width="100%"
+          cellPadding="0"
+          cellSpacing="0"
+          border={0}
+          style={{
+            width: '100%',
+            height: '100%',
+            borderCollapse: 'collapse',
+          }}
+        >
+          <tbody>
+            <tr>
+              <td valign="top" style={{ height: '100%', ...COLUMN_WORD_WRAP }}>
+                {children}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </td>
+    );
+  }
+
+  return (
+    <td
+      width={columnWidth}
+      valign={valign}
+      style={tdStyle}
+    >
+      {children}
+    </td>
+  );
 }
